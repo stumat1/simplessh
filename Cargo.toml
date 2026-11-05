@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/ssh-core", "src-tauri"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["stumat1 <stumat1@mailbox.org>"]
+
+[workspace.dependencies]
+# default-features off: the default aws-lc-rs backend needs NASM to build on
+# Windows; the ring backend ships prebuilt assembly. "rsa" is kept so older
+# home-lab boxes that still only present RSA host keys can be verified.
+russh = { version = "0.63.3", default-features = false, features = ["ring", "flate2", "rsa"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
+log = "0.4"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

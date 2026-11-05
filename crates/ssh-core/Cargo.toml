@@ -1,0 +1,28 @@
+[package]
+name = "ssh-core"
+description = "simplessh's SSH sessions, host-key trust, saved hosts and secrets, independent of any UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+russh = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+uuid = { workspace = true }
+keyring = { version = "3", features = ["windows-native"] }
+# Same versions russh uses, for hashed known_hosts entries (HMAC-SHA1).
+hmac = "0.13"
+sha1 = "0.11"
+base64 = "0.22"
+ts-rs = "12"
+
+[dev-dependencies]
+tempfile = "3"
+base64 = "0.22"
+tokio = { workspace = true, features = ["test-util"] }

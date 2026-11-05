@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- The CSP lives in tauri.conf.json, which Tauri injects. Don't add a CSP
+         meta tag: browsers enforce every policy, and one without ipc: blocks
+         Tauri's fast IPC. -->
+    <title>simplessh</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="tabbar">
+        <button id="new-tab" class="new-tab" title="New tab (Ctrl+Shift+T)">+</button>
+      </div>
+      <div id="notice" class="notice hidden" role="status">
+        <span id="notice-text"></span>
+        <button type="button" id="notice-close" class="notice-close" title="Dismiss">×</button>
+      </div>
+      <div id="content"></div>
+      <footer class="statusbar">
+        <span id="status">No tabs</span>
+        <span id="version"></span>
+      </footer>
+
+      <!-- Host-key trust prompt: one app-level modal, shown during a handshake. -->
+      <div id="hostkey-view" class="overlay hidden">
+        <div class="card" role="dialog" aria-modal="true" aria-labelledby="hostkey-title">
+          <h2 id="hostkey-title">Unknown host key</h2>
+          <p class="hk-line">Server: <span id="hostkey-host"></span></p>
+          <p class="hk-line">Key type: <span id="hostkey-alg"></span></p>
+          <p class="hk-line">Fingerprint: <code id="hostkey-fp"></code></p>
+          <p class="hk-line hidden" id="hostkey-known-line">
+            Previously trusted: <code id="hostkey-known"></code
+            ><span id="hostkey-known-where"></span>
+          </p>
+          <p class="error" id="hostkey-warning"></p>
+          <p class="error hidden" id="hostkey-store-warning"></p>
+          <div class="card-actions">
+            <button type="button" id="hostkey-cancel" class="btn-secondary">Cancel</button>
+            <button type="button" id="hostkey-accept">Trust &amp; Continue</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

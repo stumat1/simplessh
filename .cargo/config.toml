@@ -1,0 +1,3 @@
+# `cargo test -p ssh-core` regenerates the TypeScript types the UI imports.
+[env]
+TS_RS_EXPORT_DIR = { value = "src/generated", relative = true }

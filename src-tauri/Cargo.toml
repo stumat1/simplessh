@@ -1,0 +1,25 @@
+[package]
+name = "simplessh2"
+description = "A minimal SSH client for home-lab hosts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "simplessh2_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.6.2", features = [] }
+
+[dependencies]
+ssh-core = { path = "../crates/ssh-core" }
+tauri = { version = "2.11.2", features = [] }
+tauri-plugin-log = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-opener = "2"
+serde_json = { workspace = true }
+log = { workspace = true }
