@@ -83,13 +83,15 @@ impl Core {
     pub fn connect(&self, mut req: ConnectRequest, size: Option<TerminalSize>, sink: Arc<dyn EventSink>) -> Result<String> {
         req.target.validate()?;
         // The saved password is filled in here, so it never reaches the UI.
+        let mut uses_saved_password = false;
         if req.password.is_none() {
             if let Some(saved) = self.services.secrets.get(&password_id(&req.target)) {
                 req.password = Some(saved);
                 req.save_password = false;
+                uses_saved_password = true;
             }
         }
-        Ok(self.sessions.open(&self.runtime, self.services.clone(), req, size, sink))
+        Ok(self.sessions.open(&self.runtime, self.services.clone(), req, uses_saved_password, size, sink))
     }
 
     pub fn send_input(&self, session_id: &str, data: &[u8]) {

@@ -127,6 +127,13 @@ mod tests {
         let mut store = HostStore::open(dir.path().join("hosts.json"));
         assert!(store.save(entry("", "nas")).is_err());
         assert!(store.save(entry("Bad", "has space")).is_err());
+        // known_hosts pattern characters.
+        for host in ["a,b", "*", "nas?", "!nas", "[nas]:22", "|1|x", "#nas", "@revoked"] {
+            assert!(store.save(entry("Bad", host)).is_err(), "{host}");
+        }
+        for host in ["nas", "pi-4.lab", "192.168.1.10", "fe80::1%3", "my_host", "café.lab"] {
+            assert!(Target { host: host.into(), port: 22, username: "u".into() }.validate().is_ok(), "{host}");
+        }
         assert!(store.list().is_empty());
     }
 }

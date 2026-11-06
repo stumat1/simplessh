@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::secrets::password_id;
+use crate::trust;
 use crate::types::{ConnectRequest, SessionEvent, SessionState, TerminalSize};
 use crate::Services;
 
@@ -85,6 +86,8 @@ pub(crate) struct Ctx {
     host_key_rejected: AtomicBool,
     /// A specific reason for failing the handshake, if the handler has one.
     failure: Mutex<Option<String>>,
+    /// The password came from Credential Manager rather than the user.
+    uses_saved_password: bool,
 }
 
 impl Ctx {
@@ -104,6 +107,7 @@ impl SessionManager {
         runtime: &tokio::runtime::Handle,
         services: Arc<Services>,
         req: ConnectRequest,
+        uses_saved_password: bool,
         size: Option<TerminalSize>,
         sink: Arc<dyn EventSink>,
     ) -> String {
@@ -123,6 +127,7 @@ impl SessionManager {
             host_key,
             host_key_rejected: AtomicBool::new(false),
             failure: Mutex::new(None),
+            uses_saved_password,
         });
         let registry = self.sessions.clone();
         let session_id = id.clone();
@@ -221,25 +226,33 @@ async fn run(ctx: &Arc<Ctx>, req: ConnectRequest, size: Option<TerminalSize>, in
     let timeouts = ctx.services.timeouts.clone();
     ctx.state(SessionState::Connecting);
 
+    // Ask for key types already trusted for this host first, so a server that
+    // still has that key shows it (and a different type stands out).
+    let known = ctx.services.trust.lock().unwrap().known_algorithms(&req.target.host, req.target.port);
+    let preferred = russh::Preferred {
+        key: trust::prefer_known_key_types(&russh::Preferred::DEFAULT.key, &known).into(),
+        ..russh::Preferred::DEFAULT
+    };
     // inactivity_timeout stays None: idle-but-healthy sessions must not drop.
     let config = Arc::new(russh::client::Config {
         keepalive_interval: Some(timeouts.keepalive),
+        preferred,
         ..Default::default()
     });
     let (cols, rows) = size.map(|s| (s.cols, s.rows)).unwrap_or((80, 24));
     let connect = async {
-        let handle = auth::connect_and_auth(ctx, &req, config).await?;
+        let (handle, socket) = auth::connect_and_auth(ctx, &req, config).await?;
         let channel = tokio::time::timeout(timeouts.open_shell, open_shell(&handle, cols, rows))
             .await
             .map_err(|_| "Timed out while opening the SSH shell".to_string())?
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((handle, channel))
+        Ok::<_, String>((handle, socket, channel))
     };
     tokio::pin!(connect);
 
     // The PTY doesn't exist yet: keep the latest resize and apply it once it does.
     let mut pending_resize = None;
-    let (handle, mut channel) = loop {
+    let (mut handle, socket, channel) = loop {
         tokio::select! {
             result = &mut connect => break result?,
             cmd = cmd_rx.recv() => match cmd {
@@ -258,40 +271,73 @@ async fn run(ctx: &Arc<Ctx>, req: ConnectRequest, size: Option<TerminalSize>, in
 
     save_password(ctx, &req);
     ctx.state(SessionState::Ready);
+    let (mut reader, writer) = channel.split();
     if let Some((cols, rows)) = pending_resize {
-        let _ = channel.window_change(cols, rows, 0, 0).await;
+        let _ = writer.window_change(cols, rows, 0, 0).await;
     }
 
+    // Input is written beside the read loop, not inside it: a write waiting
+    // for the remote to open its window must not stop output from being
+    // read (russh can't process that window update while our receive queue
+    // is full) or a disconnect from being handled.
+    let input = pump_input(&writer, &mut cmd_rx, &queued_input);
+    tokio::pin!(input);
     let mut result = Ok(());
     loop {
         tokio::select! {
-            msg = channel.wait() => match msg {
+            msg = reader.wait() => match msg {
                 Some(russh::ChannelMsg::Data { data }) | Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
                     ctx.sink.output(&data);
                 }
                 Some(russh::ChannelMsg::Close) | Some(russh::ChannelMsg::Eof) | None => break,
                 Some(_) => {} // exit-status etc.; close follows
             },
-            cmd = cmd_rx.recv() => match cmd {
-                Some(Cmd::Write(bytes)) => {
-                    let sent = channel.data(&bytes[..]).await;
-                    queued_input.fetch_sub(bytes.len(), Ordering::AcqRel);
-                    if sent.is_err() { break; }
-                }
-                Some(Cmd::Resize { cols, rows }) => { let _ = channel.window_change(cols, rows, 0, 0).await; }
-                None => break,
-            },
+            // A write failed, or the manager is gone.
+            () = &mut input => break,
             stop = next_stop(&mut signal_rx) => {
                 match stop {
-                    Stop::Disconnect => { let _ = channel.eof().await; }
+                    Stop::Disconnect => { let _ = tokio::time::timeout(TEARDOWN_STEP, writer.eof()).await; }
                     Stop::Overflow => result = Err(OVERFLOW_MESSAGE.into()),
                 }
                 break;
             }
         }
     }
-    let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+
+    // Each step is bounded: a peer that stopped reading must not keep the
+    // session alive. Cutting the socket last also ends russh's own task.
+    let bye = handle.disconnect(russh::Disconnect::ByApplication, "", "en");
+    if tokio::time::timeout(TEARDOWN_STEP, bye).await.is_ok() {
+        let _ = tokio::time::timeout(TEARDOWN_STEP, &mut handle).await;
+    }
+    let _ = socket.shutdown(std::net::Shutdown::Both);
     result
+}
+
+/// Upper bound for each step of closing a session.
+const TEARDOWN_STEP: Duration = Duration::from_secs(2);
+
+/// Forward queued input and resizes to the channel, in order. Returns when a
+/// write fails or the command queue closes.
+async fn pump_input(
+    writer: &russh::ChannelWriteHalf<russh::client::Msg>,
+    cmd_rx: &mut mpsc::Receiver<Cmd>,
+    queued_input: &AtomicUsize,
+) {
+    while let Some(cmd) = cmd_rx.recv().await {
+        match cmd {
+            Cmd::Write(bytes) => {
+                let sent = writer.data(&bytes[..]).await;
+                queued_input.fetch_sub(bytes.len(), Ordering::AcqRel);
+                if sent.is_err() {
+                    return;
+                }
+            }
+            Cmd::Resize { cols, rows } => {
+                let _ = writer.window_change(cols, rows, 0, 0).await;
+            }
+        }
+    }
 }
 
 /// Authentication worked: persist the password if the user asked to.

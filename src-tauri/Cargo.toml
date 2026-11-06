@@ -21,5 +21,7 @@ tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
+# One process owns hosts.json and known_hosts; a second launch focuses it.
+tauri-plugin-single-instance = "2"
 serde_json = { workspace = true }
 log = { workspace = true }

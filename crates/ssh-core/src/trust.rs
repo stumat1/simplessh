@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
-use russh::keys::{HashAlg, PublicKey};
+use russh::keys::{Algorithm, HashAlg, PublicKey};
 use sha1::Sha1;
 
 use crate::error::Result;
@@ -24,6 +24,10 @@ pub enum HostKeyCheck {
     Match,
     Unknown,
     Changed { known_fingerprint: String, location: PathBuf },
+    /// The host is known, but only by keys of other types. Servers rarely
+    /// drop a key type, and a man-in-the-middle can simply present a type
+    /// the client has no key for, so this is not treated as a new host.
+    NewKeyType { known_algorithm: String, known_fingerprint: String, location: PathBuf },
     Revoked { location: PathBuf },
 }
 
@@ -74,6 +78,7 @@ impl TrustStore {
         let mut warning = None;
         let mut matched = false;
         let mut changed = None;
+        let mut other_type = None;
 
         for file in std::iter::once(&self.app_file).chain(&self.read_only_files) {
             let entries = match read_entries(file) {
@@ -89,21 +94,44 @@ impl TrustStore {
                     Some(Marker::Revoked) if same_key => return (HostKeyCheck::Revoked { location: file.clone() }, warning),
                     Some(_) => {}
                     None if same_key => matched = true,
-                    // A different key of another algorithm isn't a change:
-                    // servers have several host keys and may offer a new type.
-                    None if entry.key.algorithm() == key.algorithm() && changed.is_none() => {
-                        changed = Some(HostKeyCheck::Changed {
+                    None if entry.key.algorithm() == key.algorithm() => {
+                        changed.get_or_insert_with(|| HostKeyCheck::Changed {
                             known_fingerprint: fingerprint(&entry.key),
                             location: file.clone(),
                         });
                     }
-                    None => {}
+                    None => {
+                        other_type.get_or_insert_with(|| HostKeyCheck::NewKeyType {
+                            known_algorithm: entry.key.algorithm().as_str().to_string(),
+                            known_fingerprint: fingerprint(&entry.key),
+                            location: file.clone(),
+                        });
+                    }
                 }
             }
         }
 
-        let check = if matched { HostKeyCheck::Match } else { changed.unwrap_or(HostKeyCheck::Unknown) };
+        let check = if matched {
+            HostKeyCheck::Match
+        } else {
+            changed.or(other_type).unwrap_or(HostKeyCheck::Unknown)
+        };
         (check, warning)
+    }
+
+    /// Key types trusted for this host in any file (unreadable files skipped).
+    pub fn known_algorithms(&self, host: &str, port: u16) -> Vec<Algorithm> {
+        let name = known_hosts_name(host, port);
+        let mut known: Vec<Algorithm> = Vec::new();
+        for file in std::iter::once(&self.app_file).chain(&self.read_only_files) {
+            for entry in read_entries(file).unwrap_or_default() {
+                let algorithm = entry.key.algorithm();
+                if entry.marker.is_none() && host_matches(&entry.patterns, &name) && !known.contains(&algorithm) {
+                    known.push(algorithm);
+                }
+            }
+        }
+        known
     }
 
     /// Trust `key` for this host in the app's file, replacing any key of the
@@ -129,6 +157,21 @@ impl TrustStore {
         out.push_str(&format!("{name} {}\n", openssh.trim_end()));
         crate::store::write_atomic(&self.app_file, out.as_bytes())
     }
+}
+
+/// `preferred` reordered so key types already trusted for the host come
+/// first (as OpenSSH does). A server that still has the known key then
+/// presents it, rather than a type the client has never seen for it.
+pub fn prefer_known_key_types(preferred: &[Algorithm], known: &[Algorithm]) -> Vec<Algorithm> {
+    // known_hosts says "ssh-rsa"; negotiation offers rsa-sha2-*: the same key.
+    let same_type = |a: &Algorithm, b: &Algorithm| match (a, b) {
+        (Algorithm::Rsa { .. }, Algorithm::Rsa { .. }) => true,
+        _ => a == b,
+    };
+    let (mut first, rest): (Vec<_>, Vec<_>) =
+        preferred.iter().cloned().partition(|a| known.iter().any(|k| same_type(a, k)));
+    first.extend(rest);
+    first
 }
 
 /// Entries of one file. A missing file has none; lines that don't parse are skipped.
@@ -287,11 +330,37 @@ mod tests {
         assert!(matches!(trust.check("anything", 22, &key(KEY_B)).0, HostKeyCheck::Revoked { .. }));
     }
 
+    const RSA: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDHO8MKI80l58FimJViaiI07Dex+FIX4tTK85AOGVqTOFZcxgcFRGj7A1Z1s4DiNpEYYxLYK2r3sYbOE94aR8TQVTe7j/lLfVG1g8QXl4zyok5dhdjCYOPa8FoF6HDSoc3Um54IdA//TEbhkPOjrQgnl894IImwpOkBKG3mqSSuxw==";
+
     #[test]
-    fn different_algorithm_is_not_a_change() {
-        let rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDHO8MKI80l58FimJViaiI07Dex+FIX4tTK85AOGVqTOFZcxgcFRGj7A1Z1s4DiNpEYYxLYK2r3sYbOE94aR8TQVTe7j/lLfVG1g8QXl4zyok5dhdjCYOPa8FoF6HDSoc3Um54IdA//TEbhkPOjrQgnl894IImwpOkBKG3mqSSuxw==";
-        let (_dir, trust) = store(&format!("nas {rsa}\n"), "");
-        assert_eq!(trust.check("nas", 22, &key(KEY_A)).0, HostKeyCheck::Unknown);
+    fn key_of_another_type_for_a_known_host_is_flagged() {
+        let (_dir, trust) = store(&format!("nas {RSA}\n"), "");
+        assert_eq!(trust.check("nas", 22, &key(KEY_A)).0, HostKeyCheck::NewKeyType {
+            known_algorithm: "ssh-rsa".into(),
+            known_fingerprint: fingerprint(&key(RSA)),
+            location: trust.app_file().to_path_buf(),
+        });
+        // A same-type mismatch is the stronger signal and wins.
+        let (_dir, trust) = store(&format!("nas {RSA}\nnas {KEY_B}\n"), "");
+        assert!(matches!(trust.check("nas", 22, &key(KEY_A)).0, HostKeyCheck::Changed { .. }));
+        // Trusting the new type keeps the old one.
+        let (_dir, trust) = store(&format!("nas {RSA}\n"), "");
+        trust.trust("nas", 22, &key(KEY_A)).unwrap();
+        assert_eq!(trust.check("nas", 22, &key(KEY_A)).0, HostKeyCheck::Match);
+        assert_eq!(trust.check("nas", 22, &key(RSA)).0, HostKeyCheck::Match);
+    }
+
+    #[test]
+    fn known_key_types_are_preferred() {
+        let (_dir, trust) = store(&format!("nas {RSA}\n@revoked nas {KEY_A}\n"), "");
+        let known = trust.known_algorithms("nas", 22);
+        assert_eq!(known, vec![Algorithm::Rsa { hash: None }]);
+        let default = russh::Preferred::DEFAULT.key.to_vec();
+        let ordered = prefer_known_key_types(&default, &known);
+        assert_eq!(ordered.len(), default.len());
+        assert!(matches!(ordered[0], Algorithm::Rsa { .. }));
+        assert!(trust.known_algorithms("unknown", 22).is_empty());
+        assert_eq!(prefer_known_key_types(&default, &[]), default);
     }
 
     #[test]

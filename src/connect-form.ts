@@ -69,21 +69,48 @@ export function createConnectForm(onConnect: (req: ConnectRequest) => void): Con
   const savedSection = q<HTMLElement>('.saved-section')
   const hostList = q<HTMLUListElement>('.host-list')
 
+  /** The port field, or null when it isn't a whole number from 1 to 65535. */
+  const portValue = (): number | null => {
+    if (port.validity.badInput) return null
+    const raw = port.value.trim()
+    if (raw === '') return 22
+    const n = Number(raw)
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null
+  }
+
+  /** Callers check `portValue()` first; an invalid port reads as 22 here. */
   const target = (): Target => ({
     host: host.value.trim(),
-    port: Number(port.value) || 22,
+    port: portValue() ?? 22,
     username: user.value.trim()
   })
 
+  /** A failed lookup (e.g. Credential Manager unavailable) reads as "none saved". */
+  const savedQuietly = (t: Target): Promise<boolean> => passwords.saved(t).catch(() => false)
+
   // --- Saved-password hint ---
+  /** Whether a password is saved for the target in the fields. */
+  let hasSaved = false
+
+  function renderHint(): void {
+    hintEl.textContent = !hasSaved
+      ? ''
+      : savePass.checked
+        ? 'A saved password will be used. Type a new one to replace it.'
+        : 'A saved password will be used. A password typed here is used once and not saved.'
+    pass.placeholder = hasSaved ? '•••••••• (saved)' : ''
+    forgetBtn.classList.toggle('hidden', !hasSaved)
+  }
+
   async function refreshHint(): Promise<void> {
     const t = target()
-    const saved = Boolean(t.host && t.username) && (await passwords.saved(t))
-    hintEl.textContent = saved ? 'A saved password will be used. Type a new one to replace it.' : ''
-    pass.placeholder = saved ? '•••••••• (saved)' : ''
-    forgetBtn.classList.toggle('hidden', !saved)
+    hasSaved = portValue() !== null && Boolean(t.host && t.username) && (await savedQuietly(t))
+    // A saved password stays saved: a new one typed here replaces it once it works.
+    if (hasSaved) savePass.checked = true
+    renderHint()
   }
   for (const input of [host, port, user]) input.addEventListener('change', () => void refreshHint())
+  savePass.addEventListener('change', renderHint)
 
   forgetBtn.addEventListener('click', async () => {
     const t = target()
@@ -100,7 +127,11 @@ export function createConnectForm(onConnect: (req: ConnectRequest) => void): Con
       errorEl.textContent = 'Host and username are required.'
       return
     }
-    if (!pass.value && !(await passwords.saved(t))) {
+    if (portValue() === null) {
+      errorEl.textContent = 'The port must be a whole number from 1 to 65535.'
+      return
+    }
+    if (!pass.value && !(await savedQuietly(t))) {
       errorEl.textContent = 'Enter a password (none is saved for these credentials).'
       return
     }
@@ -138,7 +169,7 @@ export function createConnectForm(onConnect: (req: ConnectRequest) => void): Con
   /** Connect straight away when a password is saved; otherwise ask for it. */
   async function open(entry: HostEntry): Promise<void> {
     fill(entry)
-    if (await passwords.saved(targetOf(entry))) {
+    if (await savedQuietly(targetOf(entry))) {
       onConnect({ ...targetOf(entry), savePassword: false })
     } else {
       void refreshHint()
@@ -154,7 +185,7 @@ export function createConnectForm(onConnect: (req: ConnectRequest) => void): Con
         o.port === entry.port &&
         o.username === entry.username
     )
-    const forgetsPassword = !shared && (await passwords.saved(targetOf(entry)))
+    const forgetsPassword = !shared && (await savedQuietly(targetOf(entry)))
     const ok = await confirm(
       `Delete the saved host "${entry.name}"?${forgetsPassword ? ' Its saved password will also be removed.' : ''}`
     )

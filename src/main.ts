@@ -1,5 +1,7 @@
 import './styles.css'
 import { getVersion } from '@tauri-apps/api/app'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { ask } from '@tauri-apps/plugin-dialog'
 import { app } from './api'
 import { byId } from './dom'
 import { setupHostKeyDialog } from './host-key-dialog'
@@ -32,6 +34,26 @@ function bootstrap(): void {
   // When focus is outside a terminal (e.g. the connect form).
   window.addEventListener('keydown', (e) => {
     if (onShortcut(e)) e.preventDefault()
+  })
+
+  // Closing the window (title bar, Alt+F4, or a tab's Quit button) asks
+  // first while connections are open, like closing a single tab does.
+  let confirmingQuit = false
+  void getCurrentWindow().onCloseRequested(async (e) => {
+    const busy = tabs.busyCount()
+    if (busy === 0) return
+    e.preventDefault()
+    if (confirmingQuit) return
+    confirmingQuit = true
+    try {
+      const ok = await ask(
+        `${busy === 1 ? 'A connection is' : `${busy} connections are`} still open. Disconnect and quit?`,
+        { title: 'simplessh', kind: 'warning' }
+      )
+      if (ok) await getCurrentWindow().destroy()
+    } finally {
+      confirmingQuit = false
+    }
   })
 
   void getVersion().then((v) => (byId('version').textContent = `v${v}`))

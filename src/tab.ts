@@ -1,5 +1,4 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { ask } from '@tauri-apps/plugin-dialog'
 import { describe, errorMessage, Session } from './api'
 import { createConnectForm, type ConnectForm } from './connect-form'
 import { button, h } from './dom'
@@ -21,8 +20,6 @@ export interface TabHost {
   onShortcut: ShortcutHandler
   activate(tab: Tab): void
   isActive(tab: Tab): boolean
-  /** Whether any other tab has a session that hasn't closed. */
-  othersBusy(tab: Tab): boolean
   askHostKey(tab: Tab, prompt: HostKeyPrompt, signal: AbortSignal): Promise<boolean>
   changed(tab: Tab): void
   close(tab: Tab): void
@@ -147,7 +144,8 @@ export class Tab {
     this.attempt = attempt
     attempt.session.then(
       (session) => {
-        attempt.current = session
+        // A fast failure can report `closed` before the id arrives.
+        if (!attempt.closed) attempt.current = session
         // Cancelled or closed before the id was known: make sure it goes away.
         if (!mine() || attempt.cancelled) void session.close()
       },
@@ -229,14 +227,8 @@ export class Tab {
     this.setView({ kind: 'form' })
   }
 
+  /** Closing the window asks first if any tab is still connected (main.ts). */
   private async quitApp(): Promise<void> {
-    if (this.host.othersBusy(this)) {
-      const ok = await ask('Other tabs still have open connections. Quit anyway?', {
-        title: 'simplessh',
-        kind: 'warning'
-      })
-      if (!ok) return
-    }
     await getCurrentWindow().close()
   }
 
@@ -246,6 +238,7 @@ export class Tab {
     if (this.terminal) return this.terminal
     const handle = createTerminal(this.termContainer, this.host.onShortcut)
     handle.term.onData((data) => this.attempt?.current?.send(data))
+    handle.term.onBinary((data) => this.attempt?.current?.sendBinary(data))
     handle.term.onResize(({ cols, rows }) => this.attempt?.current?.resize(cols, rows))
     this.terminal = handle
     return handle

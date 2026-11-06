@@ -14,11 +14,15 @@ algorithm: string,
  */
 fingerprint: string, status: HostKeyStatus, 
 /**
- * For `changed`: the fingerprint on file.
+ * For `changed` / `newKeyType`: the type of the key on file.
+ */
+knownAlgorithm?: string, 
+/**
+ * For `changed` / `newKeyType`: the fingerprint on file.
  */
 knownFingerprint?: string, 
 /**
- * For `changed`: the known_hosts file holding the old key.
+ * For `changed` / `newKeyType`: the known_hosts file holding that key.
  */
 knownLocation?: string, 
 /**

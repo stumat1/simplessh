@@ -15,11 +15,18 @@ use crate::types::{ConnectRequest, SessionState};
 
 type Result<T> = std::result::Result<T, String>;
 
+/// The connect form ticks "Save password" when one is saved, so a typed
+/// replacement is saved once it works.
+const SAVED_PASSWORD_REJECTED: &str =
+    "Authentication failed with the saved password. If it changed, type the current one; it will replace the saved one.";
+
+/// Returns the authenticated session and a second handle on its socket, so
+/// teardown can cut the connection even if russh is stuck writing to it.
 pub async fn connect_and_auth(
     ctx: &Arc<Ctx>,
     req: &ConnectRequest,
     config: Arc<russh::client::Config>,
-) -> Result<Handle<ClientHandler>> {
+) -> Result<(Handle<ClientHandler>, std::net::TcpStream)> {
     let timeouts = &ctx.services.timeouts;
     let target = &req.target;
     let (prompt_tx, mut prompt_rx) = tokio::sync::watch::channel(false);
@@ -37,6 +44,7 @@ pub async fn connect_and_auth(
     .await
     .map_err(|_| "Timed out while connecting".to_string())?
     .map_err(|e| format!("Cannot connect to {}:{}: {e}", target.host, target.port))?;
+    let (stream, socket) = split_socket(stream).map_err(|e| format!("Cannot use the connection: {e}"))?;
 
     // A server that goes silent during banner/kex must not pin the tab on
     // "Connecting" forever. The host-key prompt runs inside this future and
@@ -89,10 +97,20 @@ pub async fn connect_and_auth(
         .await
         .map_err(|_| "Timed out while authenticating".to_string())??;
     if authenticated {
-        Ok(handle)
+        Ok((handle, socket))
+    } else if ctx.uses_saved_password {
+        Err(SAVED_PASSWORD_REJECTED.into())
     } else {
         Err("Authentication failed. If this server requires multi-factor auth, that isn't supported.".into())
     }
+}
+
+/// The stream for russh plus a duplicate handle on the same socket.
+fn split_socket(stream: tokio::net::TcpStream) -> std::io::Result<(tokio::net::TcpStream, std::net::TcpStream)> {
+    // `into_std` leaves the socket non-blocking, as `from_std` requires.
+    let std_stream = stream.into_std()?;
+    let duplicate = std_stream.try_clone()?;
+    Ok((tokio::net::TcpStream::from_std(std_stream)?, duplicate))
 }
 
 /// russh reports a rejected key as a generic error; say what actually happened.

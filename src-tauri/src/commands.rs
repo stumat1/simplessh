@@ -14,8 +14,13 @@ use crate::sink::ChannelSink;
 /// Problems found at startup, shown once by the UI.
 pub struct StartupNotices(pub Vec<String>);
 
+// Commands that touch Credential Manager or the disk run off the main
+// thread (`async`), so they can't stall the window. The per-keystroke ones
+// stay on the main thread: they're cheap, and running there keeps input in
+// the order it was typed.
+
 /// Returns the session id. Everything else about the session arrives on `on_event`.
-#[tauri::command]
+#[tauri::command(async)]
 fn session_open(
     core: State<'_, Core>,
     req: ConnectRequest,
@@ -25,9 +30,16 @@ fn session_open(
     core.connect(req, size, Arc::new(ChannelSink(on_event)))
 }
 
+/// `binary`: `data` is xterm's binary string (one char per byte, e.g. some
+/// mouse reports), not text to send as UTF-8.
 #[tauri::command]
-fn session_input(core: State<'_, Core>, id: String, data: String) {
-    core.send_input(&id, data.as_bytes());
+fn session_input(core: State<'_, Core>, id: String, data: String, binary: Option<bool>) {
+    if binary == Some(true) {
+        let bytes: Vec<u8> = data.chars().map(|c| c as u32 as u8).collect();
+        core.send_input(&id, &bytes);
+    } else {
+        core.send_input(&id, data.as_bytes());
+    }
 }
 
 #[tauri::command]
@@ -46,12 +58,12 @@ fn session_close(core: State<'_, Core>, id: String) {
 }
 
 /// Presence only: saved passwords never cross into the UI.
-#[tauri::command]
+#[tauri::command(async)]
 fn password_saved(core: State<'_, Core>, target: Target) -> bool {
     core.has_password(&target)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn password_forget(core: State<'_, Core>, target: Target) {
     core.forget_password(&target);
 }
@@ -61,12 +73,12 @@ fn hosts_list(core: State<'_, Core>) -> Vec<HostEntry> {
     core.list_hosts()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hosts_save(core: State<'_, Core>, entry: HostEntry) -> Result<HostEntry, Error> {
     core.save_host(entry)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hosts_delete(core: State<'_, Core>, id: String) -> Result<(), Error> {
     core.delete_host(&id)
 }

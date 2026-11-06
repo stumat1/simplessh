@@ -64,6 +64,11 @@ export class Session {
     void call('session_input', { id: this.id, data })
   }
 
+  /** xterm's binary data: one char per byte (some mouse reports). */
+  sendBinary(data: string): void {
+    void call('session_input', { id: this.id, data, binary: true })
+  }
+
   resize(cols: number, rows: number): void {
     void call('session_resize', { id: this.id, cols, rows })
   }

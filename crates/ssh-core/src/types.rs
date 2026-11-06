@@ -15,10 +15,17 @@ pub struct Target {
     pub username: String,
 }
 
+/// Letters, digits and `.-_` (names), `:` and `%` (IPv6, zone ids). This
+/// also keeps out characters that mean something in known_hosts (`,*?!|#@[]`),
+/// so a saved host can never become a pattern there.
+pub fn is_valid_host(host: &str) -> bool {
+    !host.is_empty() && host.len() <= 255 && host.chars().all(|c| c.is_alphanumeric() || ".-_:%".contains(c))
+}
+
 impl Target {
     pub fn validate(&self) -> Result<()> {
         let bad = |s: &str| s.chars().any(|c| c.is_whitespace() || c.is_control());
-        if self.host.is_empty() || self.host.len() > 255 || bad(&self.host) {
+        if !is_valid_host(&self.host) {
             return Err(Error::msg("Enter a valid host name or IP address."));
         }
         if self.port == 0 {
@@ -102,6 +109,9 @@ pub enum HostKeyStatus {
     Unknown,
     /// Differs from a key trusted earlier: possibly a man-in-the-middle.
     Changed,
+    /// The host is known only by keys of other types. Servers rarely drop a
+    /// key type, so this is also a possible man-in-the-middle.
+    NewKeyType,
 }
 
 /// A host key that needs the user's trust decision.
@@ -116,11 +126,15 @@ pub struct HostKeyPrompt {
     /// "SHA256:…", the same format `ssh-keygen -lf` prints.
     pub fingerprint: String,
     pub status: HostKeyStatus,
-    /// For `changed`: the fingerprint on file.
+    /// For `changed` / `newKeyType`: the type of the key on file.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_algorithm: Option<String>,
+    /// For `changed` / `newKeyType`: the fingerprint on file.
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_fingerprint: Option<String>,
-    /// For `changed`: the known_hosts file holding the old key.
+    /// For `changed` / `newKeyType`: the known_hosts file holding that key.
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_location: Option<String>,

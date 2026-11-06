@@ -62,7 +62,9 @@ it never reaches the UI.
 - **Host-key verification (TOFU)** with SHA-256 fingerprints. Changed keys
   show the previously trusted fingerprint and which file it came from. Hosts
   you already trust in `~/.ssh/known_hosts` are recognized; that file is
-  never written.
+  never written. Key types already trusted for a host are negotiated first,
+  and a key of a new type for a known host gets a warning, not a
+  first-connection prompt.
 - **Imports simplessh v1 data on first run**: hosts, trusted keys and saved
   passwords. v1's data is only read, never changed.
 - Right-click copy/paste, Ctrl+Shift+C/V, and clickable links.
@@ -96,7 +98,9 @@ updating. `scripts/test-sshd.cjs` is still available for manual testing
 - Windows Credential Manager: targets ending in `.simplessh2`
 
 v2 installs alongside v1 (different identifier, executable and credential
-names), so uninstalling one never removes the other's data.
+names), so uninstalling one never removes the other's data. Uninstalling
+removes v2's data (including saved passwords) only when "Delete the
+application data" is ticked. Only one copy of the app runs at a time.
 
 ## Security
 
@@ -105,6 +109,9 @@ names), so uninstalling one never removes the other's data.
 - Saved passwords never cross into the UI; it can only ask whether one exists.
 - A wrong password costs one attempt (no hidden keyboard-interactive retry
   unless the server offers it).
+- Links open in the default browser, http(s) only. Hyperlinks sent by the
+  server (OSC 8) show their real target and ask first; the app never opens
+  popup windows.
 
 Use this software only on systems you own or are authorized to access.
 

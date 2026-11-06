@@ -7,9 +7,13 @@
     "core:default",
     "core:app:allow-version",
     "core:window:allow-close",
+    "core:window:allow-destroy",
     "dialog:allow-ask",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text",
-    "opener:allow-open-url"
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://*" }, { "url": "http://*" }]
+    }
   ]
 }

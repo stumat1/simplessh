@@ -20,6 +20,14 @@ const V1_IDENTIFIER: &str = "com.simplessh.app";
 
 pub fn run() {
     tauri::Builder::default()
+        // First, so a second launch exits before touching any data files:
+        // two processes would overwrite each other's saved hosts.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -32,6 +40,7 @@ pub fn run() {
             let (core, notices) = open_core(app.handle())?;
             app.manage(core);
             app.manage(StartupNotices(notices));
+            create_main_window(app.handle())?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -44,6 +53,21 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// The window from tauri.conf.json (`create: false`), built here so the
+/// webview can refuse `window.open`: nothing in the app needs a popup, and
+/// one would load remote content in an unmanaged window. Links open in the
+/// default browser through the opener plugin instead.
+fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().unwrap_or_default();
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .on_new_window(|url, _| {
+            log::warn!("blocked a new window for {url}");
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    Ok(())
 }
 
 fn open_core(app: &AppHandle) -> Result<(Core, Vec<String>), Box<dyn std::error::Error>> {

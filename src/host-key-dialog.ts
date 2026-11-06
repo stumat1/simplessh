@@ -5,6 +5,8 @@ const UNKNOWN_MSG =
   'You are connecting to this server for the first time. Check that the fingerprint matches the one the server shows (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) before continuing.'
 const CHANGED_MSG =
   'WARNING: the host key does not match the one trusted before. This can mean a man-in-the-middle attack. Only continue if you know the key changed legitimately (for example, the server was reinstalled).'
+const NEW_TYPE_MSG =
+  'WARNING: this server is already trusted with a key of a different type, but it presented a new one instead. Servers rarely drop a key type, so this can mean a man-in-the-middle attack. Only continue if you know the server’s keys changed (for example, it was reinstalled).'
 
 export interface HostKeyDialog {
   /**
@@ -66,15 +68,24 @@ export function setupHostKeyDialog(): HostKeyDialog {
         { once: true }
       )
       const changed = info.status === 'changed'
+      const newType = info.status === 'newKeyType'
+      const danger = changed || newType
       // textContent only: never interpret server-provided data as markup.
-      title.textContent = changed ? '⚠ Host key changed' : 'Unknown host key'
-      title.classList.toggle('danger', changed)
+      title.textContent = changed
+        ? '⚠ Host key changed'
+        : newType
+          ? '⚠ Unexpected host key type'
+          : 'Unknown host key'
+      title.classList.toggle('danger', danger)
       hostEl.textContent = `${info.host}:${info.port}`
       algEl.textContent = info.algorithm
       fpEl.textContent = info.fingerprint
-      warning.textContent = changed ? CHANGED_MSG : UNKNOWN_MSG
-      knownLine.classList.toggle('hidden', !(changed && info.knownFingerprint))
-      knownEl.textContent = info.knownFingerprint ?? ''
+      warning.textContent = changed ? CHANGED_MSG : newType ? NEW_TYPE_MSG : UNKNOWN_MSG
+      knownLine.classList.toggle('hidden', !(danger && info.knownFingerprint))
+      knownEl.textContent =
+        newType && info.knownAlgorithm
+          ? `${info.knownAlgorithm} ${info.knownFingerprint ?? ''}`
+          : (info.knownFingerprint ?? '')
       knownWhere.textContent = info.knownLocation ? ` (in ${info.knownLocation})` : ''
       storeWarning.textContent = info.storeWarning
         ? `A known_hosts file could not be read, so a key trusted there can't be checked and a changed key could look unknown. (${info.storeWarning})`

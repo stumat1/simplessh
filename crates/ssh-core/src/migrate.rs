@@ -11,7 +11,7 @@ use russh::keys::PublicKey;
 use serde::Deserialize;
 
 use crate::secrets::{password_id, SecretStore};
-use crate::types::{HostEntry, Target};
+use crate::types::{is_valid_host, HostEntry, Target};
 use crate::{Core, Result};
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -71,6 +71,10 @@ pub fn import_v1(core: &Core, v1_dir: &Path, v1_secrets: &dyn SecretStore) -> Re
         for (host_port, entry) in known {
             let Some((host, port)) = host_port.rsplit_once(':') else { continue };
             let (Ok(port), Ok(raw)) = (port.parse::<u16>(), STANDARD.decode(&entry.key)) else { continue };
+            // Written into known_hosts verbatim, so it must be a plain host name.
+            if port == 0 || !is_valid_host(host) {
+                continue;
+            }
             let Ok(key) = PublicKey::from_bytes(&raw) else { continue };
             if trust.trust(host, port, &key).is_ok() {
                 imported.host_keys += 1;

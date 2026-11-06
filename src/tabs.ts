@@ -53,8 +53,9 @@ export class TabManager implements TabHost {
     return this.active === tab
   }
 
-  othersBusy(tab: Tab): boolean {
-    return this.tabs.some((t) => t !== tab && t.isBusy())
+  /** Tabs connecting or connected. */
+  busyCount(): number {
+    return this.tabs.filter((t) => t.isBusy()).length
   }
 
   askHostKey(tab: Tab, prompt: HostKeyPrompt, signal: AbortSignal): Promise<boolean> {

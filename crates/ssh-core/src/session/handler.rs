@@ -32,7 +32,7 @@ impl client::Handler for ClientHandler {
         let services = &self.ctx.services;
 
         let (check, store_warning) = services.trust.lock().unwrap().check(&self.host, self.port, &key);
-        let (status, known_fingerprint, known_location) = match check {
+        let (status, known_algorithm, known_fingerprint, known_location) = match check {
             HostKeyCheck::Match => return Ok(true),
             HostKeyCheck::Revoked { location } => {
                 *self.ctx.failure.lock().unwrap() = Some(format!(
@@ -43,10 +43,19 @@ impl client::Handler for ClientHandler {
                 ));
                 return Ok(false);
             }
-            HostKeyCheck::Unknown => (HostKeyStatus::Unknown, None, None),
-            HostKeyCheck::Changed { known_fingerprint, location } => {
-                (HostKeyStatus::Changed, Some(known_fingerprint), Some(location.display().to_string()))
-            }
+            HostKeyCheck::Unknown => (HostKeyStatus::Unknown, None, None, None),
+            HostKeyCheck::Changed { known_fingerprint, location } => (
+                HostKeyStatus::Changed,
+                Some(key.algorithm().as_str().to_string()),
+                Some(known_fingerprint),
+                Some(location.display().to_string()),
+            ),
+            HostKeyCheck::NewKeyType { known_algorithm, known_fingerprint, location } => (
+                HostKeyStatus::NewKeyType,
+                Some(known_algorithm),
+                Some(known_fingerprint),
+                Some(location.display().to_string()),
+            ),
         };
 
         let (tx, rx) = oneshot::channel();
@@ -60,6 +69,7 @@ impl client::Handler for ClientHandler {
                 algorithm: key.algorithm().as_str().to_string(),
                 fingerprint: trust::fingerprint(&key),
                 status,
+                known_algorithm,
                 known_fingerprint,
                 known_location,
                 store_warning,

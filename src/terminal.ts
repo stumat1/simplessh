@@ -2,9 +2,34 @@ import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { ask } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import '@xterm/xterm/css/xterm.css'
 import { showContextMenu } from './context-menu'
+
+/** Open an http(s) URL in the default browser; anything else is ignored. */
+function openExternal(uri: string): void {
+  let url: URL
+  try {
+    url = new URL(uri)
+  } catch {
+    return
+  }
+  if (url.protocol === 'https:' || url.protocol === 'http:') void openUrl(url.href).catch(() => {})
+}
+
+/**
+ * Hyperlinks the server sends (OSC 8) can show any text over any target, so
+ * the real target is confirmed first. Without this handler xterm would use
+ * window.open, which the app blocks.
+ */
+async function openHyperlink(uri: string): Promise<void> {
+  const ok = await ask(`Open this link in your browser?\n\n${uri}`, {
+    title: 'simplessh',
+    kind: 'warning'
+  })
+  if (ok) openExternal(uri)
+}
 
 // Fixed dark theme matching the app shell (styles.css).
 const THEME: ITheme = {
@@ -56,17 +81,24 @@ export function createTerminal(
     fontSize: 14,
     lineHeight: 1.1,
     scrollback: 5000,
-    theme: THEME
+    theme: THEME,
+    linkHandler: {
+      activate: (event, uri) => {
+        event.preventDefault()
+        void openHyperlink(uri)
+      },
+      allowNonHttpProtocols: false
+    }
   })
   const fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
   term.open(container)
 
-  // Links open in the default browser, never in the app window.
+  // Plain-text URLs open in the default browser, never in the app window.
   term.loadAddon(
     new WebLinksAddon((event, uri) => {
       event.preventDefault()
-      void openUrl(uri)
+      openExternal(uri)
     })
   )
 

@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,6 +37,16 @@ AAAEA/naYBZNBjK8w1pXOPv4BMq8zmdOmuCDl8sRGFhdg2IgL3B3RdfZcS1j4x4ViafXsj
 lI4qcWqUqQGdU+T7vDu0AAAAAAECAwQF
 -----END OPENSSH PRIVATE KEY-----
 ";
+/// Throwaway ECDSA P-256 host key, for tests about key types.
+const HOST_KEY_ECDSA: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
+1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQSO48Md4n4BNLhTZd3r2ZVi77E9LsJX
+T89aOgE02DGxAVPwdBy2OxEZwMXD8g6d+x0JrJGwfnBfXbdNu3ul68juAAAAmEU/kFpFP5
+BaAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBI7jwx3ifgE0uFNl
+3evZlWLvsT0uwldPz1o6ATTYMbEBU/B0HLY7ERnAxcPyDp37HQmskbB+cF9dt027e6XryO
+4AAAAgQ0UKDgylaWL6YLSi/Von2uuptS9F9eDVOalzK/W0Zs0AAAAA
+-----END OPENSSH PRIVATE KEY-----
+";
 const PASSWORD: &str = "secret123";
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -44,6 +55,8 @@ const WAIT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 struct TestServer {
     log: Arc<Mutex<Vec<String>>>,
+    /// Bytes of bulk input (packets over 1 KiB) received.
+    received: Arc<AtomicUsize>,
 }
 
 impl TestServer {
@@ -122,6 +135,17 @@ impl server::Handler for TestServer {
     }
 
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        if data.starts_with(b"stall") {
+            // A remote that stops reading: no more window updates, ever.
+            std::future::pending::<()>().await;
+        }
+        if data.len() > 1024 {
+            // Bulk input: acknowledge each packet instead of echoing it, so
+            // two russh peers can't both block writing large buffers.
+            self.received.fetch_add(data.len(), Ordering::AcqRel);
+            session.data(channel, b".".to_vec())?;
+            return Ok(());
+        }
         if data == b"exit\r" {
             session.close(channel)?;
         } else {
@@ -147,6 +171,7 @@ impl server::Handler for TestServer {
 struct Server {
     port: u16,
     log: Arc<Mutex<Vec<String>>>,
+    received: Arc<AtomicUsize>,
 }
 
 impl Server {
@@ -156,8 +181,12 @@ impl Server {
 }
 
 async fn start_server(host_key: &str) -> Server {
+    start_server_with_keys(&[host_key]).await
+}
+
+async fn start_server_with_keys(host_keys: &[&str]) -> Server {
     let config = Arc::new(server::Config {
-        keys: vec![PrivateKey::from_openssh(host_key).unwrap()],
+        keys: host_keys.iter().map(|k| PrivateKey::from_openssh(k).unwrap()).collect(),
         methods: MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..]),
         auth_rejection_time: Duration::from_millis(1),
         auth_rejection_time_initial: Some(Duration::ZERO),
@@ -165,8 +194,8 @@ async fn start_server(host_key: &str) -> Server {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let handler = TestServer { log: Arc::default() };
-    let log = handler.log.clone();
+    let handler = TestServer { log: Arc::default(), received: Arc::default() };
+    let (log, received) = (handler.log.clone(), handler.received.clone());
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let (config, handler) = (config.clone(), handler.clone());
@@ -177,7 +206,7 @@ async fn start_server(host_key: &str) -> Server {
             });
         }
     });
-    Server { port, log }
+    Server { port, log, received }
 }
 
 fn public_key(private: &str) -> PublicKey {
@@ -377,6 +406,43 @@ async fn changed_host_key_is_reported_and_rejecting_it_closes_the_session() {
     assert!(!server.log().iter().any(|l| l.starts_with("password")), "no credentials sent to an untrusted host");
 }
 
+fn trust_only(f: &Fixture, port: u16, private: &str) {
+    let line = format!("{} {}\n", known_hosts_name("127.0.0.1", port), public_key(private).to_openssh().unwrap());
+    std::fs::write(f.dir.path().join("known_hosts"), line).unwrap();
+}
+
+/// The server has both key types; only the ECDSA one is trusted. The client
+/// must ask for ECDSA first (russh would otherwise pick Ed25519) and connect
+/// without a prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn known_key_type_is_negotiated_first() {
+    let server = start_server_with_keys(&[HOST_KEY_A, HOST_KEY_ECDSA]).await;
+    let f = fixture();
+    trust_only(&f, server.port, HOST_KEY_ECDSA);
+    let (_id, mut s) = connect(&f.core, request("test", server.port, Some(PASSWORD), false));
+    assert_eq!(s.state().await, SessionState::Connecting);
+    assert_eq!(s.state().await, SessionState::Authenticating);
+    assert_eq!(s.state().await, SessionState::Ready);
+}
+
+/// The server now only has an Ed25519 key, but the host is known by its
+/// ECDSA key: warn, rather than treat it as a first connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn key_of_a_new_type_for_a_known_host_is_flagged() {
+    let server = start_server(HOST_KEY_A).await;
+    let f = fixture();
+    trust_only(&f, server.port, HOST_KEY_ECDSA);
+    let (id, mut s) = connect(&f.core, request("test", server.port, Some(PASSWORD), false));
+    assert_eq!(s.state().await, SessionState::Connecting);
+    let prompt = s.host_key_prompt().await;
+    assert_eq!(prompt.status, HostKeyStatus::NewKeyType);
+    assert_eq!(prompt.algorithm, "ssh-ed25519");
+    assert_eq!(prompt.known_algorithm.as_deref(), Some("ecdsa-sha2-nistp256"));
+    assert_eq!(prompt.known_fingerprint, Some(fingerprint(&public_key(HOST_KEY_ECDSA))));
+    f.core.answer_host_key(&id, false);
+    assert!(s.closed().await.expect("an error").contains("not trusted"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_password_costs_one_attempt() {
     let server = start_server(HOST_KEY_A).await;
@@ -386,6 +452,26 @@ async fn wrong_password_costs_one_attempt() {
     assert!(error.starts_with("Authentication failed"), "{error}");
     assert_eq!(server.log().iter().filter(|l| l.starts_with("password")).count(), 1);
     assert!(!f.core.has_password(&request("test", server.port, None, false).target));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejected_saved_password_says_so_and_a_typed_one_replaces_it() {
+    let server = start_server(HOST_KEY_A).await;
+    let f = fixture();
+    let target = request("test", server.port, None, false).target;
+    f.secrets.set(&ssh_core::secrets::password_id(&target), "outdated").unwrap();
+
+    let (_id, mut s) = connect_trusting_failure(&f.core, request("test", server.port, None, false)).await;
+    let error = s.closed().await.expect("an error");
+    assert!(error.contains("saved password"), "{error}");
+
+    // What the form sends once the user types the current password (the key
+    // was trusted on the first attempt, so no prompt this time).
+    let (_id, mut s) = connect(&f.core, request("test", server.port, Some(PASSWORD), true));
+    assert_eq!(s.state().await, SessionState::Connecting);
+    assert_eq!(s.state().await, SessionState::Authenticating);
+    assert_eq!(s.state().await, SessionState::Ready);
+    assert_eq!(f.secrets.get(&ssh_core::secrets::password_id(&target)).as_deref(), Some(PASSWORD));
 }
 
 /// Connect and trust, for sessions expected to fail after the handshake.
@@ -448,6 +534,60 @@ async fn remote_close_ends_the_session_normally() {
     f.core.send_input(&id, b"exit\r");
     assert_eq!(s.closed().await, None);
     assert_eq!(f.core.live_sessions(), 0);
+}
+
+/// More than the remote's initial window (2 MiB), with output arriving for
+/// every packet: the write has to wait for window updates while the client's
+/// receive queue keeps filling, so output must be read during the write.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_paste_is_delivered_while_output_keeps_arriving() {
+    let server = start_server(HOST_KEY_A).await;
+    let f = fixture();
+    let (id, mut s) = connect_trusting(&f.core, request("test", server.port, Some(PASSWORD), false)).await;
+    s.output_contains("welcome").await;
+
+    let paste = vec![b'a'; 6 * 1024 * 1024];
+    f.core.send_input(&id, &paste);
+    let received = server.received.clone();
+    let consume_output = async {
+        loop {
+            if let Item::Event(event) = s.next().await {
+                panic!("unexpected {event:?}");
+            }
+        }
+    };
+    tokio::select! {
+        () = wait_for(|| received.load(Ordering::Acquire) == paste.len()) => {}
+        () = consume_output => {}
+    }
+    f.core.disconnect(&id);
+    assert_eq!(s.closed().await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_works_while_a_write_is_stuck() {
+    let server = start_server(HOST_KEY_A).await;
+    let f = fixture();
+    let (id, mut s) = connect_trusting(&f.core, request("test", server.port, Some(PASSWORD), false)).await;
+    s.output_contains("welcome").await;
+
+    let mut paste = b"stall".to_vec();
+    paste.resize(4 * 1024 * 1024, b'a');
+    f.core.send_input(&id, &paste);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    f.core.disconnect(&id);
+    assert_eq!(s.closed().await, None);
+    assert_eq!(f.core.live_sessions(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn too_much_queued_input_closes_the_session() {
+    let server = start_server(HOST_KEY_A).await;
+    let f = fixture();
+    let (id, mut s) = connect_trusting(&f.core, request("test", server.port, Some(PASSWORD), false)).await;
+    f.core.send_input(&id, &vec![b'a'; 9 * 1024 * 1024]);
+    let error = s.closed().await.expect("an error");
+    assert!(error.contains("Too much terminal input"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
