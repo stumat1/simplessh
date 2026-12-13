@@ -12,11 +12,11 @@ name = "simplessh2_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.6.2", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 ssh-core = { path = "../crates/ssh-core" }
-tauri = { version = "2.11.2", features = [] }
+tauri = { version = "2.13.1", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
