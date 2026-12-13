@@ -4065,7 +4065,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "simplessh2"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "log",
  "serde_json",
@@ -4171,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.23.1",
  "hmac",

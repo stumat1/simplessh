@@ -1,6 +1,6 @@
 {
   "name": "simplessh2",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "A minimal Windows SSH client for home-lab hosts (Tauri + russh + xterm.js), v2 architecture",
   "author": "stumat1 <stumat1@mailbox.org>",
   "license": "MIT",
