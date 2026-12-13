@@ -10,9 +10,21 @@ authors = ["stumat1 <stumat1@mailbox.org>"]
 
 [workspace.dependencies]
 # default-features off: the default aws-lc-rs backend needs NASM to build on
-# Windows; the ring backend ships prebuilt assembly. "rsa" is kept so older
-# home-lab boxes that still only present RSA host keys can be verified.
-russh = { version = "0.63.3", default-features = false, features = ["ring", "flate2", "rsa"] }
+# Windows; the ring backend ships prebuilt assembly. Since 0.66, turning the
+# defaults off leaves only Ed25519 + Curve25519 + ChaCha20-Poly1305, so the
+# algorithm features below are listed explicitly. Together they give exactly
+# the Preferred::DEFAULT lists that 0.63 compiled in: ECDSA and RSA host keys
+# (older home-lab boxes), AES-CTR/GCM, DH group exchange and ML-KEM kex.
+russh = { version = "0.66.1", default-features = false, features = [
+    "ring",
+    "flate2",
+    "key-rsa",
+    "key-ecdsa",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-mlkem",
+] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

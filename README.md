@@ -91,6 +91,12 @@ After changing a type in `crates/ssh-core/src/types.rs`, run
 updating. `scripts/test-sshd.cjs` is still available for manual testing
 (`node scripts/test-sshd.cjs 2222`, user `test`, password `secret123`).
 
+Two TypeScript versions are installed on purpose. `npm run typecheck` uses
+TypeScript 7 (the `typescript7` package). `typescript` is TypeScript 6,
+because typescript-eslint still needs TypeScript 6's compiler API, which
+TypeScript 7.0 doesn't ship. Once typescript-eslint supports TypeScript 7,
+drop the alias and make `typescript` TypeScript 7 again.
+
 ## Data
 
 - `%APPDATA%\com.simplessh.v2\hosts.json`: saved hosts
